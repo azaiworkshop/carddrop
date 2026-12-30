@@ -4,6 +4,7 @@ SD card scan -> EXIF/video timestamp read -> calendar match -> unmatched shoot p
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -54,30 +55,75 @@ class IngestResult:
     lightroom_report: dict[str, Any] = field(default_factory=dict)
 
 
+def _sha256_file(path: Path) -> str:
+    """Compute the SHA-256 hex digest of a file in chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _files_match(src: Path, dest: Path) -> bool:
+    """Return True only when src and dest have identical byte size and SHA-256 hash."""
+    try:
+        if src.stat().st_size != dest.stat().st_size:
+            return False
+        return _sha256_file(src) == _sha256_file(dest)
+    except OSError:
+        return False
+
+
+def _resolve_unique_dest(dest: Path, src: Path, skip_existing: bool) -> tuple[Path, bool]:
+    """Find a collision-safe destination path.
+
+    Returns (candidate_path, is_exact_duplicate).
+    If a different file already exists at dest (e.g. A-cam and B-cam both produced IMG_7384.MP4),
+    appends _2, _3, ... so existing footage is never overwritten.
+    """
+    n = 1
+    while True:
+        candidate = dest if n == 1 else dest.with_name(f"{dest.stem}_{n}{dest.suffix}")
+        if not candidate.exists():
+            return candidate, False
+        if skip_existing and _files_match(src, candidate):
+            return candidate, True
+        n += 1
+
+
+def _sidecar_dest_name(sidecar_name: str, src_stem: str, actual_dest_stem: str) -> str:
+    """Pair companion sidecars with a renamed clip (e.g. IMG_7384.xmp -> IMG_7384_2.xmp)."""
+    if actual_dest_stem == src_stem:
+        return sidecar_name
+    if sidecar_name.startswith(src_stem):
+        return f"{actual_dest_stem}{sidecar_name[len(src_stem):]}"
+    return f"{actual_dest_stem}_{sidecar_name}"
+
+
 def _safe_copy_file(
     src: Path,
     dest: Path,
     verify_size: bool = True,
     skip_existing: bool = True,
     dry_run: bool = False,
-) -> str:
-    """Copy a single file safely without touching the source. Returns 'copied' or 'skipped'."""
+) -> tuple[str, Path]:
+    """Copy a single file safely without touching the source or overwriting different files.
+
+    Returns ('copied' | 'skipped', actual_dest_path).
+    """
     src_size = src.stat().st_size
-    if skip_existing and dest.exists():
-        try:
-            if dest.stat().st_size == src_size:
-                return "skipped"
-        except OSError:
-            pass
+    actual_dest, is_duplicate = _resolve_unique_dest(dest, src, skip_existing=skip_existing)
+    if is_duplicate:
+        return "skipped", actual_dest
 
     if dry_run:
-        return "copied"
+        return "copied", actual_dest
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dest)
-    if verify_size and dest.stat().st_size != src_size:
-        raise IOError(f"Size verification failed after copying {src} -> {dest}")
-    return "copied"
+    actual_dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, actual_dest)
+    if verify_size and actual_dest.stat().st_size != src_size:
+        raise IOError(f"Size verification failed after copying {src} -> {actual_dest}")
+    return "copied", actual_dest
 
 
 def _resolve_media_dest_dir(job_folder: Path, media_type: str, routing: dict[str, Any]) -> Path:
@@ -270,7 +316,7 @@ def run_ingest(
         for mf in group.files:
             dest_dir = _resolve_media_dest_dir(job_folder, mf.media_type, routing)
             dest_file = dest_dir / mf.path.name
-            status = _safe_copy_file(
+            status, actual_dest = _safe_copy_file(
                 mf.path,
                 dest_file,
                 verify_size=verify_size,
@@ -281,11 +327,12 @@ def run_ingest(
                 summary.copied_count += 1
             else:
                 summary.skipped_count += 1
-            summary.copied_media_paths.append(dest_file)
+            summary.copied_media_paths.append(actual_dest)
 
+            b_actual_dest: Path | None = None
             if backup_folder:
                 b_dir = _resolve_media_dest_dir(backup_folder, mf.media_type, routing)
-                _safe_copy_file(
+                _, b_actual_dest = _safe_copy_file(
                     mf.path,
                     b_dir / mf.path.name,
                     verify_size=verify_size,
@@ -293,30 +340,32 @@ def run_ingest(
                     dry_run=dry_run,
                 )
 
-            # Copy companion sidecars alongside parent (or configured subfolder)
+            # Copy companion sidecars alongside parent (or configured subfolder), matching any _2 rename
             for sc in mf.sidecars:
                 sc_dir = (
                     dest_dir
                     if sidecar_route == "same_as_parent"
                     else _resolve_media_dest_dir(job_folder, "sidecar", routing)
                 )
+                sc_dest_name = _sidecar_dest_name(sc.name, mf.path.stem, actual_dest.stem)
                 _safe_copy_file(
                     sc,
-                    sc_dir / sc.name,
+                    sc_dir / sc_dest_name,
                     verify_size=verify_size,
                     skip_existing=skip_existing,
                     dry_run=dry_run,
                 )
                 summary.sidecar_count += 1
-                if backup_folder:
+                if backup_folder and b_actual_dest is not None:
                     b_sc_dir = (
                         _resolve_media_dest_dir(backup_folder, mf.media_type, routing)
                         if sidecar_route == "same_as_parent"
                         else _resolve_media_dest_dir(backup_folder, "sidecar", routing)
                     )
+                    b_sc_dest_name = _sidecar_dest_name(sc.name, mf.path.stem, b_actual_dest.stem)
                     _safe_copy_file(
                         sc,
-                        b_sc_dir / sc.name,
+                        b_sc_dir / b_sc_dest_name,
                         verify_size=verify_size,
                         skip_existing=skip_existing,
                         dry_run=dry_run,

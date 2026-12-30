@@ -32,7 +32,7 @@ from carddrop.lightroom import (
     install_lightroom_plugin,
 )
 from carddrop.metadata import extract_capture_timestamp, scan_media_source
-from carddrop.watcher import _list_windows_volumes
+from carddrop.watcher import MountedVolume, _list_windows_volumes, looks_like_camera_card
 from carddrop_cli import _make_sample_jpeg_with_exif, _make_sample_mp4_with_mvhd
 
 
@@ -516,6 +516,110 @@ class CardDropEndToEndTests(unittest.TestCase):
             ):
                 self.assertIsNone(read_running_watcher_pid())
             self.assertFalse(pid_file.exists())
+
+    def test_filename_collision_never_overwrites_and_pairs_sidecar(self) -> None:
+        dest = self.root / "dest"
+        backup = self.root / "backup"
+        card_a = self.root / "card_a"
+        card_b = self.root / "card_b"
+        (card_a / "DCIM").mkdir(parents=True)
+        (card_b / "DCIM").mkdir(parents=True)
+
+        shoot_dt = datetime(2026, 12, 30, 10, 15, 0)
+        ics = self.root / "shoots.ics"
+        ics.write_text(
+            "\n".join([
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "DTSTART:20261230T100000",
+                "DTEND:20261230T113000",
+                "SUMMARY:Multi Cam Test",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]),
+            encoding="utf-8",
+        )
+
+        # Card A and Card B both have IMG_7384.MP4 with exact same byte size, different content
+        clip_a = card_a / "DCIM" / "IMG_7384.MP4"
+        clip_b = card_b / "DCIM" / "IMG_7384.MP4"
+        _make_sample_mp4_with_mvhd(clip_a, shoot_dt)
+        _make_sample_mp4_with_mvhd(clip_b, shoot_dt)
+        clip_a_bytes = clip_a.read_bytes() + (b"A" * 1024)
+        clip_b_bytes = clip_b.read_bytes() + (b"B" * 1024)
+        clip_a.write_bytes(clip_a_bytes)
+        clip_b.write_bytes(clip_b_bytes)
+        self.assertEqual(len(clip_a_bytes), len(clip_b_bytes))
+        self.assertNotEqual(clip_a_bytes, clip_b_bytes)
+
+        sidecar_a = card_a / "DCIM" / "IMG_7384.xmp"
+        sidecar_b = card_b / "DCIM" / "IMG_7384.xmp"
+        sidecar_a.write_text("<xmp>camA</xmp>", encoding="utf-8")
+        sidecar_b.write_text("<xmp>camB</xmp>", encoding="utf-8")
+
+        cfg = deep_merge(DEFAULT_CONFIG, {
+            "destination_root": str(dest),
+            "backup_root": str(backup),
+            "calendar": {"ics_files": [str(ics)]},
+            "unmatched": {"prompt_user": False},
+            "lightroom": {"mode": "folders_only", "auto_open_folders": False},
+        })
+
+        res_a = run_ingest(card_a, cfg, use_gui=False, launch_apps=False)
+        res_b = run_ingest(card_b, cfg, use_gui=False, launch_apps=False)
+        res_a_repeat = run_ingest(card_a, cfg, use_gui=False, launch_apps=False)
+
+        self.assertEqual(res_a.jobs[0].copied_count, 1)
+        self.assertEqual(res_b.jobs[0].copied_count, 1)
+        self.assertEqual(res_a_repeat.jobs[0].skipped_count, 1)
+        self.assertEqual(res_a_repeat.jobs[0].copied_count, 0)
+
+        vid_dir = res_a.jobs[0].job_folder / "02_Video"
+        self.assertEqual((vid_dir / "IMG_7384.MP4").read_bytes(), clip_a_bytes)
+        self.assertEqual((vid_dir / "IMG_7384_2.MP4").read_bytes(), clip_b_bytes)
+        self.assertFalse((vid_dir / "IMG_7384_3.MP4").exists())
+        self.assertEqual((vid_dir / "IMG_7384.xmp").read_text(encoding="utf-8"), "<xmp>camA</xmp>")
+        self.assertEqual((vid_dir / "IMG_7384_2.xmp").read_text(encoding="utf-8"), "<xmp>camB</xmp>")
+
+        # Check copied_media_paths reports the renamed destination
+        self.assertEqual(res_b.jobs[0].copied_media_paths, [vid_dir / "IMG_7384_2.MP4"])
+
+        # Check backup also preserved both files and paired sidecars
+        b_vid_dir = res_a.jobs[0].backup_folder / "02_Video"
+        self.assertEqual((b_vid_dir / "IMG_7384.MP4").read_bytes(), clip_a_bytes)
+        self.assertEqual((b_vid_dir / "IMG_7384_2.MP4").read_bytes(), clip_b_bytes)
+        self.assertEqual((b_vid_dir / "IMG_7384_2.xmp").read_text(encoding="utf-8"), "<xmp>camB</xmp>")
+
+    def test_watcher_rejects_backup_and_non_camera_drives(self) -> None:
+        dest_root = self.root / "dest_drive" / "Shoots"
+        backup_root = self.root / "backup_drive" / "Backup"
+        plain_usb = self.root / "plain_usb"
+        misc_usb = self.root / "misc_usb"
+        real_dcim = self.root / "real_dcim"
+        real_private = self.root / "real_private"
+        real_m4root = self.root / "real_m4root"
+
+        for d in (dest_root, backup_root, plain_usb, misc_usb / "MISC", real_dcim / "DCIM", real_private / "PRIVATE", real_m4root / "M4ROOT"):
+            d.mkdir(parents=True, exist_ok=True)
+        # Put a DCIM folder on backup_drive too: destination/backup guard must still block it
+        (backup_root.parent / "DCIM").mkdir(parents=True, exist_ok=True)
+        (plain_usb / "photo.jpg").write_bytes(b"fake" * 512)
+
+        cfg = deep_merge(DEFAULT_CONFIG, {
+            "destination_root": str(dest_root),
+            "backup_root": str(backup_root),
+        })
+
+        self.assertTrue(cfg["watcher"]["require_camera_folders"])
+        self.assertNotIn("MISC", cfg["watcher"]["camera_folder_hints"])
+        self.assertFalse(looks_like_camera_card(MountedVolume(plain_usb, "USB", True), cfg))
+        self.assertFalse(looks_like_camera_card(MountedVolume(misc_usb, "MISC_USB", True), cfg))
+        self.assertFalse(looks_like_camera_card(MountedVolume(dest_root.parent, "DEST", True), cfg))
+        self.assertFalse(looks_like_camera_card(MountedVolume(backup_root.parent, "BACKUP", True), cfg))
+        self.assertTrue(looks_like_camera_card(MountedVolume(real_dcim, "EOS_DIGITAL", True), cfg))
+        self.assertTrue(looks_like_camera_card(MountedVolume(real_private, "SONY_CARD", True), cfg))
+        self.assertTrue(looks_like_camera_card(MountedVolume(real_m4root, "FX3", True), cfg))
 
 
 if __name__ == "__main__":

@@ -64,16 +64,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "watcher": {
         "poll_interval_seconds": 2.0,
         "settle_delay_seconds": 2.0,
-        "require_camera_folders": False,
+        "require_camera_folders": True,
         "camera_folder_hints": [
             "DCIM",
             "PRIVATE",
             "AVCHD",
             "MP_ROOT",
+            "M4ROOT",
+            "XDROOT",
             "CLIP",
             "CANONMSC",
             "SONY",
-            "MISC",
         ],
         "ignored_volume_names": [
             "Macintosh HD",

@@ -105,11 +105,44 @@ def list_candidate_volumes(config: dict[str, Any]) -> list[MountedVolume]:
     return _list_linux_volumes(ignored)
 
 
+def _path_overlaps_configured_root(vol_path: Path, raw_root: str) -> bool:
+    """Return True if vol_path is the same as, a parent of, or inside raw_root."""
+    root_str = str(raw_root or "").strip()
+    if not root_str:
+        return False
+    try:
+        vol_res = vol_path.expanduser().resolve()
+        target_res = Path(root_str).expanduser().resolve()
+        return (
+            vol_res == target_res
+            or target_res.is_relative_to(vol_res)
+            or vol_res.is_relative_to(target_res)
+        )
+    except (OSError, ValueError):
+        return False
+
+
 def looks_like_camera_card(vol: MountedVolume, config: dict[str, Any]) -> bool:
-    """Check whether a newly mounted volume contains camera folders or qualifies as removable media."""
+    """Check whether a newly mounted volume contains camera folders and is not a destination/backup drive."""
+    if _path_overlaps_configured_root(vol.path, str(config.get("destination_root", ""))):
+        return False
+    if _path_overlaps_configured_root(vol.path, str(config.get("backup_root", ""))):
+        return False
+
     w_cfg = config.get("watcher", {})
-    hints = {h.upper() for h in w_cfg.get("camera_folder_hints", ["DCIM", "PRIVATE"])}
-    require_hints = bool(w_cfg.get("require_camera_folders", False))
+    default_hints = [
+        "DCIM",
+        "PRIVATE",
+        "AVCHD",
+        "MP_ROOT",
+        "M4ROOT",
+        "XDROOT",
+        "CLIP",
+        "CANONMSC",
+        "SONY",
+    ]
+    hints = {h.upper() for h in w_cfg.get("camera_folder_hints", default_hints)}
+    require_hints = bool(w_cfg.get("require_camera_folders", True))
 
     try:
         top_names = {entry.name.upper() for entry in vol.path.iterdir()}
