@@ -1,0 +1,96 @@
+{
+  "photographer_name": "Your Name or Studio",
+  "destination_root": "D:/Shoots",
+  "backup_root": "",
+  "job_folder_template": "{year}/{date}_{job_name}",
+  "date_format": "%Y-%m-%d",
+  "job_name_style": "spaces",
+  "media_routing": {
+    "photo_raw": "01_Photos/RAW",
+    "photo_jpg": "01_Photos/JPG",
+    "video": "02_Video",
+    "audio": "03_Audio",
+    "sidecar": "same_as_parent"
+  },
+  "extra_empty_folders": [
+    "04_Exports",
+    "05_Client_Delivery"
+  ],
+  "calendar": {
+    "ics_urls": [
+      "https://calendar.google.com/calendar/ical/YOUR_PRIVATE_ICAL_URL/basic.ics"
+    ],
+    "ics_files": [],
+    "use_macos_apple_calendar": false,
+    "macos_calendar_names": [],
+    "buffer_before_minutes": 30,
+    "buffer_after_minutes": 45,
+    "ignore_event_keywords": [
+      "lunch",
+      "gym",
+      "workout",
+      "dentist",
+      "doctor",
+      "blocked",
+      "hold",
+      "out of office",
+      "ooo",
+      "personal"
+    ],
+    "include_all_day_events": true
+  },
+  "unmatched": {
+    "session_gap_minutes": 90,
+    "prompt_user": true,
+    "default_prefix": "Untitled_Shoot"
+  },
+  "copy": {
+    "verify_size": true,
+    "skip_existing": true,
+    "ignore_hidden_files": true,
+    "min_file_bytes": 1024
+  },
+  "watcher": {
+    "poll_interval_seconds": 2.0,
+    "settle_delay_seconds": 2.0,
+    "require_camera_folders": false,
+    "camera_folder_hints": [
+      "DCIM",
+      "PRIVATE",
+      "AVCHD",
+      "MP_ROOT",
+      "CLIP",
+      "CANONMSC",
+      "SONY"
+    ],
+    "ignored_volume_names": [
+      "Macintosh HD",
+      "Macintosh HD - Data",
+      "Recovery",
+      "Preboot",
+      "VM",
+      "System Reserved"
+    ]
+  },
+  "lightroom": {
+    "mode": "lightroom_per_job",
+    "executable_path": "",
+    "master_catalog_path": "D:/Lightroom/MasterCatalog.lrcat",
+    "template_catalog_path": "D:/Lightroom/CardDrop_Template.lrcat",
+    "per_job_catalog_subfolder": "00_Lightroom",
+    "create_collection": true,
+    "collection_set_name": "CardDrop Ingests",
+    "default_develop_preset": "",
+    "preset_rules": {
+      "real estate": "RE Clean Interior",
+      "portrait": "Natural Skin Base"
+    },
+    "auto_open_folders": true
+  },
+  "video_editor": {
+    "enabled": false,
+    "editor": "none",
+    "project_subfolder": "06_Project_Files",
+    "post_ingest_command": ""
+  }
+}
